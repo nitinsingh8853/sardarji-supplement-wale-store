@@ -73,7 +73,20 @@ You can also set `STORE_CONTACT_NUMBER`, `STORE_LOCATION`, `STORE_MAP_URL` and `
 
 - Django automatically accepts the generated domain and Railway's health check host. If needed, set `ALLOWED_HOSTS` to the exact web hostname or a comma-separated list of additional hostnames. Omit protocols, paths and wildcards. Same-origin admin login needs no extra CSRF setting.
 - Django automatically trusts the [HTTPS header supplied by Railway](https://docs.railway.com/networking/public-networking/specs-and-limits) when Railway provides its environment ID or public domain. Elsewhere, enable `TRUST_PROXY_HTTPS` only behind a trusted proxy that replaces the forwarded protocol header. Production requires PostgreSQL with TLS. The local `.env` can keep `DEBUG=True` and an empty `DATABASE_URL` for SQLite.
-- Review and deploy the [Railway variable changes](https://docs.railway.com/variables). [railway.toml](../railway.toml) collects static assets for WhiteNoise, runs migrations, starts Gunicorn on Railway's port and checks `/healthz/`. A successful health check returns `ok` after querying the product table. If migration reports missing hosts, set `ALLOWED_HOSTS` explicitly to the generated hostname and redeploy.
+- Review the [Railway variable changes](https://docs.railway.com/variables) and the web service settings below before deploying. If migration reports missing hosts, set `ALLOWED_HOSTS` explicitly to the generated hostname and redeploy.
+
+### Verify the web service settings
+
+Railway has [deprecated Config as Code](https://docs.railway.com/config-as-code). New services cannot opt into it. Check the effective configuration in the deployment details. The presence of [railway.toml](../railway.toml) in Git alone does not guarantee that these commands ran. For a dashboard-managed service, enter these values under **Django web service → Settings**.
+
+| Field | Value |
+| --- | --- |
+| Build Command | `python manage.py collectstatic --settings=ecomm.static_settings --noinput --ignore=preview --ignore=demo-supplement.jpg --ignore=legacy.css` |
+| [Pre-deploy Command](https://docs.railway.com/deployments/pre-deploy-command) | `python manage.py migrate --noinput` |
+| Start Command | `gunicorn ecomm.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 2 --timeout 60 --error-logfile -` |
+| [HTTP health check path](https://docs.railway.com/deployments/healthchecks) | `/healthz/` |
+
+Apply the changes and deploy. Look for the migration output in the pre-deploy logs. A successful health check returns `ok` after querying the product table. An empty catalogue is healthy.
 
 ### If the browser shows ERR_TOO_MANY_REDIRECTS
 
@@ -90,14 +103,15 @@ In the active Railway environment, open the Django web service's **Variables** t
 1. Keep `DEBUG=False`. Visit `/healthz/` on the same hostname. HTTP 200 with `ok` means Django could query the product table, including an empty one. A 503 from this Django view means that query raised a database error. A 200 on the admin sign-in page alone does not test the catalogue.
 2. Open the web service's active deployment and select [Deploy Logs](https://docs.railway.com/observability/logs). Refresh the failing page once and search for `ERROR request_id=`. Match the ID in HTTP Logs. Production logs include the exception class, file locations and a database error code or category when available. The web responses stay generic.
 3. Check that the Postgres service and its volume are online in the same environment as the web service. Check the web service's `DATABASE_URL` reference in the Railway variable picker. Avoid pasting credentials in a support chat.
-4. To check the running app directly, use the Railway SSH instructions in section 4. Run the following **inside the web service**. Both commands are read-only.
+4. To check the running app directly, use the Railway SSH instructions in section 4. Run these read-only commands **inside the web service**.
 
 ```sh
 python manage.py showmigrations products
-python manage.py shell -c 'from products.models import Product; print(Product.objects.exists())'
+python manage.py migrate --plan
+python manage.py shell -c 'from django.db import connection; print({t: t in connection.introspection.table_names() for t in ("products_category", "products_product")})'
 ```
 
-Both `True` and `False` indicate a successful query. If either command fails, inspect the final exception privately. Never share an unredacted database URL or traceback.
+Both table names should show `True`. If both are missing on a fresh database and `products.0001_initial` is pending, confirm the database reference, then deploy with the pre-deploy command above. If you expected existing data, check the database and volume before creating any tables. If migrations are already marked `[X]` but tables are missing, check the database name, schema search path and backup history. Running migrate again will skip migrations marked as applied. Keep database URLs and raw tracebacks private.
 
 | Diagnostic | What to check |
 | --- | --- |
